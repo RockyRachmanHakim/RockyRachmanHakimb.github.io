@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Aplikasi Password — 2 Tahap Lockdown</title>
+  <style>
+    :root {
+      --bg:#0b0b0b;
+      --danger:#8b0000;
+      --text:#fff;
+    }
+    * { box-sizing: border-box; }
+    html,body { height:100%; margin:0; }
+    body {
+      font-family: system-ui, "Segoe UI", Roboto, Arial;
+      background: var(--bg);
+      color: var(--text);
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      overflow:hidden;
+    }
+
+    /* App content (ditampilkan saat berhasil login) */
+    .app {
+      text-align:center;
+      padding:28px;
+      border-radius:12px;
+      background: rgba(255,255,255,0.04);
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+    }
+
+    /* Lockdown overlay */
+    .lockdown {
+      position:fixed;
+      inset:0;
+      background: linear-gradient(180deg, rgba(139,0,0,0.95), rgba(0,0,0,0.9));
+      display:grid;
+      place-items:center;
+      z-index:999999;
+      overflow:hidden;
+    }
+    .lock-inner {
+      position:relative;
+      text-align:center;
+      pointer-events:none; /* supaya popup yg muncul yg bisa menerima klik */
+    }
+    .lock-title {
+      color: #fff;
+      font-size: 28px;
+      font-weight:800;
+      letter-spacing:0.08em;
+      margin-top:16px;
+      text-shadow: 0 6px 20px rgba(0,0,0,0.6);
+    }
+    .alien {
+      width:240px;
+      max-width:60vw;
+      transform: translateZ(0) scale(1);
+      transition: transform 1s ease-in-out;
+      filter: drop-shadow(0 30px 40px rgba(0,0,0,0.6));
+      pointer-events:none;
+    }
+    .alien.zoom { transform: translateZ(0) scale(5); }
+
+    /* Popup horor acak */
+    .hpopup {
+      position: absolute;
+      font-size: 32px;
+      font-weight: 900;
+      color: #fff;
+      text-shadow: 0 2px 8px rgba(0,0,0,0.7);
+      user-select: none;
+      -webkit-user-select: none;
+      pointer-events: none;
+      animation: flicker 0.15s infinite alternate;
+      white-space: nowrap;
+    }
+    @keyframes flicker {
+      from { opacity: 0.25; transform: scale(1); }
+      to { opacity: 1; transform: scale(1.12); }
+    }
+
+    /* Shake body */
+    @keyframes shake {
+      0% { transform: translate(0,0); }
+      20% { transform: translate(-18px, 0); }
+      40% { transform: translate(18px, 0); }
+      60% { transform: translate(-18px, 0); }
+      80% { transform: translate(18px, 0); }
+      100% { transform: translate(0,0); }
+    }
+    .shake { animation: shake 0.6s ease-in-out; }
+
+    /* small notes */
+    .note { opacity:0.7; font-size:13px; margin-top:8px; }
+  </style>
+</head>
+<body>
+
+  <!-- Konten aplikasi (ditampilkan kalau login berhasil) -->
+  <div class="app" id="app" style="display:none;">
+    <h1>Selamat Datang!</h1>
+    <p>Anda berhasil masuk aplikasi 🚀</p>
+    <p class="note">(Tutup tab/browser untuk keluar)</p>
+  </div>
+
+  <!-- Overlay Lockdown (tampil kalau kesempatan 2 gagal) -->
+  <div id="lockdown" class="lockdown" style="display:none;" aria-hidden="true">
+    <div class="lock-inner" id="lockInner">
+      <img id="alien" class="alien" src="https://i.ibb.co.com/5WhkQ37T/505740233174251836.jpg" alt="👽">
+      <div class="lock-title">ACCESS DENIED — SYSTEM LOCKED</div>
+    </div>
+  </div>
+
+  <!-- Audio (contoh sumber) -->
+  <audio id="beepSound">
+    <source src="https://actions.google.com/sounds/v1/alarms/beep_short.ogg" type="audio/ogg">
+  </audio>
+  <audio id="screamSound">
+    <source src="https://www.myinstants.com/media/sounds/movie_1.mp3" type="audio/mpeg">
+  </audio>
+
+  <script>
+    (function(){
+      // === Konfigurasi password ===
+      const pwd1 = "Grocke1111";
+      const pwd2 = "Grocke2222";
+
+      // Elemen
+      const app = document.getElementById("app");
+      const lockdown = document.getElementById("lockdown");
+      const lockInner = document.getElementById("lockInner");
+      const alien = document.getElementById("alien");
+      const beep = document.getElementById("beepSound");
+      const scream = document.getElementById("screamSound");
+
+      // State
+      let locked = false;
+      let popupInterval = null;
+      let spamAlerts = null;
+
+      // Helper: safe audio play (autoplay policy may block)
+      function safePlay(a) {
+        try { a.play().catch(()=>{}); } catch(e) {}
+      }
+
+      // Blok navigasi / keyboard (sebisa mungkin)
+      function enableGuards() {
+        window.addEventListener("beforeunload", blockBeforeUnload);
+        history.pushState(null, "", location.href);
+        window.addEventListener("popstate", () => { history.pushState(null, "", location.href); });
+
+        window.addEventListener("keydown", blockKeys, {capture:true});
+        window.addEventListener("contextmenu", e => e.preventDefault());
+        document.addEventListener("visibilitychange", () => {
+          // kalau pindah tab, coba paksa fokus kembali (tidak selalu berhasil)
+          if (locked && document.visibilityState === "hidden") {
+            try { window.focus(); } catch(e) {}
+          }
+        });
+
+        // coba fullscreen & pointer lock (jika browser izinkan)
+        try { document.documentElement.requestFullscreen?.().catch(()=>{}); } catch(e){}
+        try { document.body.requestPointerLock?.(); } catch(e){}
+      }
+
+      function blockBeforeUnload(e) {
+        if (locked) {
+          e.preventDefault();
+          e.returnValue = "";
+          return "";
+        }
+      }
+
+      function blockKeys(e) {
+        if (!locked) return;
+        const k = e.key?.toLowerCase();
+        const ctrl = e.ctrlKey || e.metaKey;
+        const alt = e.altKey;
+
+        // Daftar tombol yang akan diblokir sebisa mungkin
+        const blockSet = new Set(["f5","f11","escape","backspace"]);
+        if (blockSet.has(k)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+
+        if ((ctrl && (k === "r" || k === "w" || k === "t" || k === "n")) ||
+            (alt && (k === "arrowleft" || k === "arrowright" || k === "f4"))) {
+          e.preventDefault(); e.stopImmediatePropagation(); return;
+        }
+      }
+
+      // Fungsi masuk ke lockdown (dipanggil jika kesempatan 2 gagal)
+      function enterLockdown() {
+        if (locked) return;
+        locked = true;
+
+        // tampilkan overlay
+        lockdown.style.display = "grid";
+        document.body.classList.add("shake");
+
+        // suara + efek
+        safePlay(beep);
+        safePlay(scream);
+
+        // zoom alien
+        setTimeout(() => alien.classList.add("zoom"), 150);
+
+        // guard
+        enableGuards();
+
+        // spam alert (jadikan aplikasi makin ngeselin)
+        spamAlerts = setInterval(() => {
+          try { alert("💀🩸🩸👿👿👿👿👿👿👿"); } catch(e) {}
+        }, 1400);
+
+        // buat popup horor random berkala
+        popupInterval = setInterval(createRandomPopup, 450);
+
+        // trap focus sebisa mungkin
+        document.addEventListener("focusin", trapFocus, true);
+      }
+
+      function trapFocus() {
+        if (!locked) return;
+        try {
+          lockdown.setAttribute("tabindex", "-1");
+          lockdown.focus({preventScroll:true});
+        } catch(e){}
+      }
+
+      // Buat popup acak di posisi random
+      function createRandomPopup() {
+        const p = document.createElement("div");
+        p.className = "hpopup";
+        // Variasi teks acak
+        const variations = [
+          "💀🩸🩸👿👿👿👿👿👿👿",
+          "👿👿👿💀🩸🩸💀👿👿",
+          "💀💀🩸🩸🩸👿👿👿👿",
+          "🩸🩸💀👿💀👿🩸👿💀"
+        ];
+        p.textContent = variations[Math.floor(Math.random() * variations.length)];
+
+        // posisi random (dalam viewport)
+        const vw = Math.max(document.documentElement.clientWidth || 0, window.innerWidth || 0);
+        const vh = Math.max(document.documentElement.clientHeight || 0, window.innerHeight || 0);
+        const x = Math.random() * (vw - 80);
+        const y = Math.random() * (vh - 40);
+        p.style.left = x + "px";
+        p.style.top = y + "px";
+
+        // rotasi random & scale random untuk terlihat acak
+        const rot = (Math.random() - 0.5) * 60;
+        const sc = 0.8 + Math.random() * 1.2;
+        p.style.transform = `rotate(${rot}deg) scale(${sc})`;
+
+        // tambahkan ke body
+        document.body.appendChild(p);
+
+        // hilangkan setelah beberapa detik
+        setTimeout(() => {
+          p.style.transition = "opacity 0.6s, transform 0.6s";
+          p.style.opacity = "0";
+          p.style.transform += " scale(0.5)";
+          setTimeout(()=> p.remove(), 700);
+        }, 1200 + Math.random() * 1800);
+      }
+
+      // Satu kali prompt pertama + kesempatan kedua
+      function runAuthFlow() {
+        // Permintaan pertama
+        const a = prompt("Masukkan password pertama:");
+        if (a === pwd1) {
+          // berhasil, tampilkan app
+          app.style.display = "block";
+          return;
+        }
+
+        // kalau salah -> kesempatan ke-2
+        const b = prompt("Password salah. Kesempatan ke-2 — masukkan password kedua:");
+        if (b === pwd2) {
+          app.style.display = "block";
+          return;
+        }
+
+        // kalau tetap salah -> lockdown total
+        enterLockdown();
+      }
+
+      // mulai saat load
+      window.addEventListener("load", runAuthFlow);
+
+      // Jaga fullscreen kalau user keluar fullscreen
+      document.addEventListener("fullscreenchange", () => {
+        if (locked && !document.fullscreenElement) {
+          try { document.documentElement.requestFullscreen?.().catch(()=>{}); } catch(e){}
+        }
+      });
+
+      // Nota: tidak ada cara 100% mencegah user menutup tab atau mematikan browser/perangkat.
+      // Kode ini hanya memaksimalkan penguncian di level browser biasa.
+
+      // OPTIONAL: (untuk testing saja) developer escape:
+      // Tekan 5x huruf "u" cepat untuk mematikan lockdown (baris ini sengaja dikomentari; aktifkan hanya saat butuh)
+      /*
+      (function devEscape(){
+        let seq=0, t=null;
+        window.addEventListener("keydown",(e)=>{
+          if (e.key.toLowerCase()==='u') {
+            seq++; clearTimeout(t);
+            t = setTimeout(()=> seq=0,800);
+            if (seq>=5) {
+              // disable lockdown
+              locked = false;
+              clearInterval(popupInterval); popupInterval=null;
+              clearInterval(spamAlerts); spamAlerts=null;
+              document.body.classList.remove("shake");
+              lockdown.style.display = "none";
+              alien.classList.remove("zoom");
+              window.removeEventListener("beforeunload", blockBeforeUnload);
+              window.removeEventListener("keydown", blockKeys, {capture:true});
+            }
+          }
+        });
+      })();
+      */
+
+    })();
+  </script>
+</body>
+</html>
